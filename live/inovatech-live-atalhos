@@ -1,0 +1,16 @@
+#!/bin/sh
+# Autostart da sessão LXQt: no LIVE (pendrive) põe o ícone "Reparar boot (GRUB)" na área
+# de trabalho, ao lado do "Install". No sistema instalado não faz nada.
+[ -d /rofs/etc ] || exit 0                                  # não é o live
+grep -qw 'inovatech.kiosk=1' /proc/cmdline && exit 0        # "Testar o quiosque"
+[ "$(id -un)" = quiosque ] && exit 0
+ORIGEM=/usr/share/inovatech/reparar-boot.desktop
+[ -f "$ORIGEM" ] || exit 0
+DESK=$(xdg-user-dir DESKTOP 2>/dev/null); [ -n "$DESK" ] || DESK="$HOME/Desktop"
+mkdir -p "$DESK"
+DEST="$DESK/inovatech-reparar-boot.desktop"
+cmp -s "$ORIGEM" "$DEST" || sed '/^NoDisplay=/d' "$ORIGEM" > "$DEST"
+chmod +x "$DEST"
+# confiável: sem isso o pcmanfm-qt pergunta "executar este arquivo?" (mesmo que o casper faz no Install)
+gio set "$DEST" metadata::trusted true 2>/dev/null || true
+gio set "$DEST" metadata::trust true 2>/dev/null || true

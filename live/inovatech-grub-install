@@ -1,0 +1,68 @@
+#!/bin/sh
+# =============================================================================
+# inovatech-grub-install: o "grub-install" que o Calamares chama no passo bootloader
+# (bootloader.conf: grubInstall). Roda DENTRO do sistema instalado (chroot).
+#
+# Por quê: em placas com UEFI teimosa (mini PCs Elgin e afins) o grub-install normal
+# grava os arquivos em EFI/ubuntu mas falha ao registrar a entrada na NVRAM
+# (efibootmgr). Isso derruba o passo bootloader e o Calamares ABORTA a instalação
+# inteira, sem rodar nada depois. Aqui:
+#   1. tenta o grub-install original, com os mesmos argumentos do Calamares;
+#   2. se falhar (NVRAM), repete com --no-nvram (EFI/ubuntu completo, sem entrada);
+#   3. grava o caminho de fallback (grub-install --removable, o comando validado no Elgin);
+#   4. inovatech-efi-fallback: deixa EFI/BOOT com shim + GRUB normal e sem fbx64.efi, que
+#      boota sem NVRAM em qualquer placa (ver o cabeçalho dele);
+#   5. só devolve erro se nada bootável foi gravado.
+# BIOS (i386-pc), --removable ou --no-nvram (quem chamou já sabe o que quer): repassa direto
+# para o grub-install de verdade (/usr/sbin/grub-install).
+#
+# Também fica em /usr/local/sbin/grub-install (link): o dpkg põe /usr/local/sbin primeiro no
+# PATH, então as ATUALIZAÇÕES do GRUB/shim (grub-multi-install no postinst) passam por aqui.
+# Sem isso, na placa teimosa o grub-install normal do postinst falha na NVRAM e o pacote fica
+# quebrado no dpkg ("exit 1 # noninteractive" no grub-multi-install).
+#
+# Teste em VM: com "inovatech.teste_nvram=falha" na linha do kernel do pendrive, o
+# passo 1 é tratado como falha (simula a placa teimosa).
+# =============================================================================
+REAL=/usr/sbin/grub-install
+alvo=""; efidir=""; direto=""
+for a in "$@"; do
+    case "$a" in
+        --target=*) alvo=${a#--target=} ;;
+        --efi-directory=*) efidir=${a#--efi-directory=} ;;
+        --removable|--no-nvram|--help|--version|-V) direto=1 ;;
+    esac
+done
+[ -n "$direto" ] && exec "$REAL" "$@"
+# sem --target: o grub-install descobre sozinho; em máquina EFI é x86_64-efi
+[ -z "$alvo" ] && [ -d /sys/firmware/efi ] && alvo=x86_64-efi
+case "$alvo" in *-efi) ;; *) exec "$REAL" "$@" ;; esac
+efidir=${efidir:-/boot/efi}
+
+log() { echo "inovatech-grub-install: $*" >&2; }
+log "grub-install $*"
+
+normal=0
+if grep -qw 'inovatech.teste_nvram=falha' /proc/cmdline 2>/dev/null; then
+    log "TESTE: simulando a NVRAM que recusa a entrada"
+    "$REAL" "$@" --no-nvram >&2
+    normal=1
+else
+    "$REAL" "$@" >&2 || normal=$?
+fi
+semnvram=0
+if [ "$normal" != 0 ]; then
+    log "grub-install falhou (código $normal; normalmente a NVRAM recusou a entrada). Repetindo sem NVRAM."
+    "$REAL" "$@" --no-nvram >&2 || { semnvram=1; log "sem NVRAM também falhou"; }
+fi
+
+log "gravando o caminho de fallback EFI/BOOT (--removable)"
+"$REAL" --target="$alvo" --efi-directory="$efidir" --removable --recheck >&2 || log "o --removable falhou"
+if [ -x /usr/local/sbin/inovatech-efi-fallback ] && /usr/local/sbin/inovatech-efi-fallback "$efidir" >&2; then
+    log "ok: EFI/BOOT boota sem NVRAM"
+    exit 0
+fi
+log "não consegui deixar o EFI/BOOT bootável"
+[ "$normal" = 0 ] && exit 0   # a instalação normal deu certo: ainda boota pela entrada da NVRAM
+[ "$semnvram" = 0 ] && log "sobrou só o EFI/ubuntu sem entrada na NVRAM: rode o inovatech-fix-grub pelo pendrive"
+exit 1

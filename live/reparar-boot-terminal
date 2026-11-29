@@ -1,0 +1,7 @@
+#!/bin/sh
+# Aberto pelo ícone "Reparar boot (GRUB)" do live: roda o reparo e segura o terminal
+# aberto para o técnico ler o resultado.
+sudo /usr/local/sbin/inovatech-fix-grub
+echo
+printf 'Pressione Enter para fechar esta janela. '
+read -r _

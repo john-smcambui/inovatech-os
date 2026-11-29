@@ -1,0 +1,4 @@
+# ISOs, área de trabalho do build e saída: grandes demais para o git
+iso-base/*.iso
+work/
+out/

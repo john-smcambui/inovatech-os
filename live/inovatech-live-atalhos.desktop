@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Inova Tech OS: atalhos do live
+Exec=/usr/lib/inovatech/inovatech-live-atalhos
+OnlyShowIn=LXQt;
+NoDisplay=true
+X-LXQt-Need-Tray=false

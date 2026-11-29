@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# =============================================================================
+# inovatech-fix-grub: repara o boot de um Inova Tech OS já instalado, a partir do
+# pendrive (sessão ao vivo). Grava o GRUB no caminho de fallback da UEFI
+# (EFI/BOOT/BOOTX64.EFI, "--removable"), que toda placa acha sozinha, sem depender
+# de entrada na NVRAM (é a NVRAM que as placas teimosas, como as dos mini PCs Elgin,
+# recusam: "efibootmgr failed to register the boot entry").
+#
+#   sudo inovatech-fix-grub          (sem root ele se re-executa com sudo)
+#
+# Passos: acha a raiz instalada (ext4 com /etc/os-release e /usr/lib/grub/x86_64-efi,
+# fora do pendrive) e a ESP (vfat no mesmo disco) -> confirma -> monta em /mnt ->
+# chroot: grub-install --removable --recheck, grub-install --no-nvram (EFI/ubuntu),
+# inovatech-efi-fallback (EFI/BOOT = shim + GRUB normal, sem fbx64) e update-grub ->
+# desmonta tudo (trap).
+# Pode rodar quantas vezes quiser: reinstalar o GRUB no mesmo lugar não estraga nada.
+# =============================================================================
+set -uo pipefail
+
+ALVO=/mnt
+ESP_GUID=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+if [ "$(id -u)" != 0 ]; then
+    echo "Precisa de root: pedindo o sudo..."
+    exec sudo -- "$0" "$@"
+fi
+
+passo()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+info()   { printf '    %s\n' "$*"; }
+erro()   { printf '\n\033[1;31m❌ ERRO: %s\033[0m\n' "$*" >&2; }
+morrer() { erro "$*"; exit 1; }
+
+# ---------------------------------------------------------------- desmontagem
+MONTADOS=()        # pilha do que ESTE script montou (desmonta na ordem inversa)
+TEMP_MNT=""
+desmontar_tudo() {
+    local i
+    for (( i=${#MONTADOS[@]}-1; i>=0; i-- )); do
+        umount "${MONTADOS[$i]}" 2>/dev/null || umount -l "${MONTADOS[$i]}" 2>/dev/null || true
+    done
+    MONTADOS=()
+    if [ -n "$TEMP_MNT" ]; then
+        mountpoint -q "$TEMP_MNT" && umount "$TEMP_MNT" 2>/dev/null
+        rmdir "$TEMP_MNT" 2>/dev/null || true
+    fi
+}
+ao_sair() {
+    local rc=$?
+    trap - EXIT
+    if [ ${#MONTADOS[@]} -gt 0 ] || [ -n "$TEMP_MNT" ]; then
+        echo; info "Desmontando o que foi montado..."
+        desmontar_tudo
+    fi
+    exit $rc
+}
+trap ao_sair EXIT
+trap 'echo; erro "interrompido"; exit 130' INT TERM
+
+montar() {   # montar <origem> <destino> [opções do mount...]  (registra para o trap)
+    local origem=$1 destino=$2; shift 2
+    mkdir -p "$destino" || return 1
+    if mount "$@" "$origem" "$destino"; then
+        MONTADOS+=("$destino")
+    else
+        erro "não consegui montar $origem em $destino"
+        return 1
+    fi
+}
+
+# ---------------------------------------------------------------- pendrive/live
+disco_de() {   # disco "pai" de uma partição: /dev/nvme0n1p2 -> /dev/nvme0n1
+    local pk
+    pk=$(lsblk -ndo PKNAME "$1" 2>/dev/null | head -1)
+    [ -n "$pk" ] && echo "/dev/$pk"
+}
+
+passo "Procurando o pendrive (sessão ao vivo) para não mexer nele"
+DISCOS_LIVE=()
+for ponto in /cdrom /rofs /run/live/medium /isodevice; do
+    mountpoint -q "$ponto" 2>/dev/null || continue
+    origem=$(findmnt -no SOURCE "$ponto" 2>/dev/null | head -1)
+    # /rofs é um loop do squashfs: segue até o arquivo e dali até o disco
+    if [[ "$origem" == /dev/loop* ]]; then
+        arq=$(losetup -nO BACK-FILE "$origem" 2>/dev/null | head -1)
+        [ -n "$arq" ] && origem=$(findmnt -no SOURCE --target "$arq" 2>/dev/null | head -1)
+    fi
+    [[ "$origem" == /dev/* ]] || continue
+    d=$(disco_de "$origem"); [ -n "$d" ] || d=$origem   # ISO gravada "crua" (sdb sem partição)
+    DISCOS_LIVE+=("$d")
+    info "$ponto está em $origem (disco $d): ignorado"
+done
+[ ${#DISCOS_LIVE[@]} -gt 0 ] || info "não achei /cdrom nem /rofs (não parece o live; sigo mesmo assim)"
+eh_live() { local d; for d in "${DISCOS_LIVE[@]}"; do [ "$d" = "$1" ] && return 0; done; return 1; }
+
+# ---------------------------------------------------------------- raiz instalada
+passo "Procurando o sistema instalado (partições ext4 com GRUB de EFI)"
+TEMP_MNT=$(mktemp -d /tmp/inovatech-fix-grub.XXXXXX) || morrer "não consegui criar pasta temporária"
+RAIZES=(); DESC_RAIZES=()
+vistos_ext4=0
+while read -r dev fstype tipo; do
+    [ "$tipo" = part ] && [ "$fstype" = ext4 ] || continue
+    vistos_ext4=$((vistos_ext4+1))
+    disco=$(disco_de "$dev")
+    if [ -n "$disco" ] && eh_live "$disco"; then info "$dev: está no pendrive, pulando"; continue; fi
+    if ! mount -o ro "$dev" "$TEMP_MNT" 2>/dev/null; then info "$dev: não montou em leitura, pulando"; continue; fi
+    if [ -f "$TEMP_MNT/etc/os-release" ] && [ -d "$TEMP_MNT/usr/lib/grub/x86_64-efi" ]; then
+        nome=$(. "$TEMP_MNT/etc/os-release" 2>/dev/null; echo "${PRETTY_NAME:-${NAME:-Linux}}")
+        tam=$(lsblk -ndo SIZE "$dev" | tr -d ' ')
+        RAIZES+=("$dev"); DESC_RAIZES+=("$dev ($tam, disco $disco): $nome")
+        info "$dev: sistema instalado encontrado: $nome"
+    else
+        info "$dev: ext4 sem /etc/os-release ou sem /usr/lib/grub/x86_64-efi, pulando"
+    fi
+    umount "$TEMP_MNT"
+done < <(lsblk -rnpo NAME,FSTYPE,TYPE)
+rmdir "$TEMP_MNT" 2>/dev/null; TEMP_MNT=""
+
+if [ ${#RAIZES[@]} = 0 ]; then
+    erro "nenhum sistema instalado encontrado. Nada foi alterado."
+    if [ "$vistos_ext4" = 0 ]; then
+        info "Não há nenhuma partição ext4 fora do pendrive: o disco interno não aparece (cabo/BIOS"
+        info "em RAID/Intel RST? troque para AHCI) ou a instalação nem chegou a particionar."
+    else
+        info "Há partição ext4, mas sem /usr/lib/grub/x86_64-efi: a instalação parou antes de"
+        info "instalar o GRUB de EFI (pacote grub-efi-amd64). Refaça a instalação com esta ISO,"
+        info "que já grava o fallback sozinha."
+    fi
+    info "Discos vistos:"; lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS | sed 's/^/      /'
+    exit 2
+fi
+if [ ${#RAIZES[@]} = 1 ]; then
+    RAIZ=${RAIZES[0]}
+else
+    echo; echo "Achei mais de um sistema instalado. Qual reparar?"
+    for i in "${!RAIZES[@]}"; do printf '   %d) %s\n' $((i+1)) "${DESC_RAIZES[$i]}"; done
+    read -rp "Número (Enter cancela): " n
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#RAIZES[@]} ] || morrer "cancelado, nada foi alterado"
+    RAIZ=${RAIZES[$((n-1))]}
+fi
+DISCO=$(disco_de "$RAIZ")
+[ -n "$DISCO" ] || morrer "não consegui descobrir o disco de $RAIZ"
+
+# ---------------------------------------------------------------- ESP
+passo "Procurando a partição EFI (FAT32) no disco $DISCO"
+ESPS=(); DESC_ESPS=()
+while read -r dev fstype tipo parttype; do
+    [ "$tipo" = part ] || continue
+    case "$fstype" in vfat|fat|fat32|msdos) ;; *) continue ;; esac
+    [ "$(disco_de "$dev")" = "$DISCO" ] || continue
+    marca=""; [ "${parttype,,}" = "$ESP_GUID" ] && marca=" [tipo EFI]"
+    ESPS+=("$dev"); DESC_ESPS+=("$dev ($(lsblk -ndo SIZE "$dev" | tr -d ' '))$marca")
+done < <(lsblk -rnpo NAME,FSTYPE,TYPE,PARTTYPE)
+if [ ${#ESPS[@]} -gt 1 ]; then   # várias FAT: fica só com as marcadas como EFI, se houver
+    so_efi=(); so_desc=()
+    for i in "${!ESPS[@]}"; do [[ "${DESC_ESPS[$i]}" == *"[tipo EFI]" ]] && { so_efi+=("${ESPS[$i]}"); so_desc+=("${DESC_ESPS[$i]}"); }; done
+    [ ${#so_efi[@]} -ge 1 ] && { ESPS=("${so_efi[@]}"); DESC_ESPS=("${so_desc[@]}"); }
+fi
+if [ ${#ESPS[@]} = 0 ]; then
+    erro "o disco $DISCO não tem partição FAT32 (ESP). Nada foi alterado."
+    info "Sem ESP não há boot UEFI: a instalação foi feita em modo BIOS/legado ou o"
+    info "particionamento não criou a partição EFI. Reinstale bootando o pendrive em modo UEFI."
+    lsblk -o NAME,SIZE,FSTYPE,PARTTYPENAME "$DISCO" | sed 's/^/      /'
+    exit 2
+elif [ ${#ESPS[@]} = 1 ]; then
+    ESP=${ESPS[0]}
+else
+    echo; echo "Mais de uma partição FAT32 em $DISCO. Qual é a EFI?"
+    for i in "${!ESPS[@]}"; do printf '   %d) %s\n' $((i+1)) "${DESC_ESPS[$i]}"; done
+    read -rp "Número (Enter cancela): " n
+    [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && [ "$n" -le ${#ESPS[@]} ] || morrer "cancelado, nada foi alterado"
+    ESP=${ESPS[$((n-1))]}
+fi
+
+# ---------------------------------------------------------------- confirmação
+passo "Resumo"
+info "Sistema (raiz): $RAIZ"
+info "Partição EFI:   $ESP"
+info "Vai gravar:     EFI/BOOT (fallback da UEFI, sem NVRAM), EFI/ubuntu e o grub.cfg"
+[ -d /sys/firmware/efi ] || info "Aviso: o pendrive bootou em modo BIOS/legado. O reparo funciona igual, mas ligue o PC em UEFI."
+echo
+read -rp "Confirma a gravação? Digite S e Enter: " ok
+[[ "$ok" =~ ^[sS]$ ]] || morrer "cancelado pelo técnico, nada foi alterado"
+
+# ---------------------------------------------------------------- montagens
+passo "Montando o sistema em $ALVO"
+# o próprio live (gerenciador de arquivos) pode ter montado as partições em /media: solta antes
+for dev in "$RAIZ" "$ESP"; do
+    while read -r ponto; do
+        [ -n "$ponto" ] || continue
+        info "$dev estava montado em $ponto: desmontando"
+        umount "$ponto" || morrer "não consegui desmontar $dev de $ponto (feche o gerenciador de arquivos e rode de novo)"
+    done < <(findmnt -rno TARGET -S "$dev")
+done
+if mountpoint -q "$ALVO"; then   # sobra de uma execução anterior interrompida
+    info "$ALVO já tinha algo montado (execução anterior?): desmontando"
+    umount -R "$ALVO" || morrer "$ALVO está ocupado; feche o que estiver usando e rode de novo"
+fi
+montar "$RAIZ" "$ALVO" || exit 1
+# /boot separado (raro): monta pelo fstab do próprio sistema
+boot_sep=$(awk '$1 !~ /^#/ && $2 == "/boot" {print $1}' "$ALVO/etc/fstab" 2>/dev/null | head -1)
+if [ -n "$boot_sep" ]; then
+    dev_boot=$(findfs "$boot_sep" 2>/dev/null) || morrer "o fstab pede /boot em $boot_sep e não achei essa partição"
+    info "/boot separado: $dev_boot"
+    montar "$dev_boot" "$ALVO/boot" || exit 1
+fi
+montar "$ESP" "$ALVO/boot/efi" || exit 1
+# um a um, sem laço: um caminho vazio nunca vira "mount --bind / ..."
+montar /dev     "$ALVO/dev"     --bind || exit 1
+montar /dev/pts "$ALVO/dev/pts" --bind || exit 1
+montar /proc    "$ALVO/proc"    --bind || exit 1
+montar /sys     "$ALVO/sys"     --bind || exit 1
+montar /run     "$ALVO/run"     --bind || exit 1
+info "ok"
+
+# ---------------------------------------------------------------- GRUB
+rodar_chroot() {   # rodar_chroot "<descrição>" comando...: mostra a saída e para no erro
+    local desc=$1; shift
+    passo "$desc"
+    saida=$(chroot "$ALVO" "$@" 2>&1); rc=$?
+    printf '%s\n' "$saida" | sed 's/^/    /'
+    [ $rc = 0 ] || morrer "$* terminou com código $rc (mensagem acima). O boot NÃO foi reparado."
+}
+rodar_chroot "Gravando o GRUB no caminho de fallback (--removable)" \
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck
+rodar_chroot "Completando EFI/ubuntu sem tocar na NVRAM (--no-nvram)" \
+    grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=ubuntu --no-nvram --recheck
+# o --removable da Ubuntu põe em EFI/BOOT a imagem de CD (gcdx64), que em várias placas não acha o
+# grub.cfg do disco, e a instalação normal põe o fbx64.efi, que grava na NVRAM: troca pelo GRUB normal
+if [ -x "$ALVO/usr/local/sbin/inovatech-efi-fallback" ]; then
+    rodar_chroot "Deixando EFI/BOOT bootável sem NVRAM (shim + GRUB normal)" /usr/local/sbin/inovatech-efi-fallback /boot/efi
+else
+    rodar_chroot "Deixando EFI/BOOT bootável sem NVRAM (shim + GRUB normal)" sh -c '
+        B=/boot/efi/EFI/BOOT U=/boot/efi/EFI/ubuntu
+        cp "$U/shimx64.efi" "$B/BOOTX64.EFI" && cp "$U/grubx64.efi" "$B/grubx64.efi" &&
+        { [ ! -f "$U/mmx64.efi" ] || cp "$U/mmx64.efi" "$B/mmx64.efi"; } && cp "$U/grub.cfg" "$B/grub.cfg" &&
+        rm -f "$B/fbx64.efi" && echo "EFI/BOOT: shim + GRUB normal, sem fbx64.efi"'
+fi
+rodar_chroot "Refazendo o menu do GRUB (update-grub)" update-grub
+[ -f "$ALVO/boot/efi/EFI/BOOT/BOOTX64.EFI" ] && [ -f "$ALVO/boot/efi/EFI/BOOT/grubx64.efi" ] \
+    || morrer "o grub-install disse que deu certo, mas EFI/BOOT/BOOTX64.EFI ou grubx64.efi não apareceu na ESP"
+sync
+
+passo "Desmontando"
+desmontar_tudo
+printf '\n\033[1;32m✅ Boot reparado, pode reiniciar e remover o pendrive.\033[0m\n'

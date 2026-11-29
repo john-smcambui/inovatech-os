@@ -1,0 +1,4 @@
+// Inova Tech OS: depois de todo apt/dpkg, mantém o EFI/BOOT bootável sem NVRAM (mini PCs
+// com UEFI teimosa). Atualização do GRUB/shim repõe o fbx64.efi e deixa um grubx64 velho
+// em EFI/BOOT; o script corrige isso. Sem /boot/efi/EFI/ubuntu (live, BIOS) não faz nada.
+DPkg::Post-Invoke { "if [ -x /usr/local/sbin/inovatech-efi-fallback ]; then /usr/local/sbin/inovatech-efi-fallback --apt || true; fi"; };

@@ -1,0 +1,67 @@
+#!/bin/sh
+# =============================================================================
+# inovatech-efi-fallback [ESP]   (padrão: /boot/efi)          --apt: silencioso
+#
+# Deixa o caminho de fallback da UEFI (EFI/BOOT) bootável sem NVRAM, em qualquer placa:
+#   EFI/BOOT/BOOTX64.EFI = shim assinado      (cópia de EFI/ubuntu/shimx64.efi)
+#   EFI/BOOT/grubx64.efi = GRUB assinado NORMAL (cópia de EFI/ubuntu/grubx64.efi)
+#   EFI/BOOT/mmx64.efi, EFI/BOOT/grub.cfg (o mesmo stub do EFI/ubuntu)
+#   e SEM EFI/BOOT/fbx64.efi
+#
+# Por quê (visto em VM UEFI, 2026-11-07):
+#  - o "grub-install --removable" da Ubuntu põe em EFI/BOOT a imagem gcdx64 (a de CD/pendrive),
+#    que procura /.disk/info; no disco instalado ela só acha o grub.cfg se a placa preencher o
+#    $cmdpath. No OVMF não preenche e o boot para no prompt "grub>".
+#  - a instalação normal copia para EFI/BOOT o shim + fbx64.efi ("extra removable"). Com o
+#    fbx64 o shim roda o fallback, que GRAVA uma entrada na NVRAM antes de bootar: é
+#    exatamente o que a UEFI teimosa recusa (risco de loop de reboot).
+# Com o GRUB normal no lugar do gcdx64 e sem o fbx64, o shim carrega o GRUB direto e ele lê
+# EFI/ubuntu/grub.cfg -> /boot/grub/grub.cfg. Secure Boot continua valendo (tudo assinado).
+#
+# Roda no fim da instalação (Calamares), no inovatech-fix-grub e depois de todo apt/dpkg
+# (/etc/apt/apt.conf.d/99inovatech-efi-fallback): atualização do GRUB repõe o fbx64 e deixa
+# um grubx64 velho em EFI/BOOT. Idempotente; só mexe no que estiver diferente.
+# =============================================================================
+QUIETO=""
+[ "${1:-}" = "--apt" ] && { QUIETO=1; shift; }
+ESP="${1:-/boot/efi}"
+log() { [ -n "$QUIETO" ] || echo "inovatech-efi-fallback: $*"; }
+
+U="$ESP/EFI/ubuntu"
+if [ ! -f "$U/shimx64.efi" ] || [ ! -f "$U/grubx64.efi" ]; then
+    [ -n "$QUIETO" ] && exit 0          # live, BIOS, ou ESP fora do lugar: nada a fazer no apt
+    echo "inovatech-efi-fallback: $U sem shimx64.efi/grubx64.efi (rode o grub-install normal antes)" >&2
+    exit 1
+fi
+# a ESP é FAT: o nome da pasta pode vir como BOOT, Boot ou boot
+B=""
+for d in "$ESP"/EFI/*; do
+    [ -d "$d" ] || continue
+    case "$(basename "$d" | tr '[:upper:]' '[:lower:]')" in boot) B="$d"; break ;; esac
+done
+[ -n "$B" ] || B="$ESP/EFI/BOOT"
+mkdir -p "$B" || exit 1
+
+mudou=0
+copia() {   # copia <origem> <destino>: só se diferente
+    [ -f "$1" ] || return 0
+    if ! cmp -s "$1" "$2"; then
+        cp "$1" "$2.inovatech-tmp" && mv -f "$2.inovatech-tmp" "$2" || { echo "inovatech-efi-fallback: falhou ao gravar $2" >&2; exit 1; }
+        mudou=1
+    fi
+}
+# FAT não diferencia maiúsculas: gravar BOOTX64.EFI sobrescreve um bootx64.efi existente.
+# O fbx64 pode vir com qualquer caixa:
+for f in "$B"/*; do
+    [ -f "$f" ] || continue
+    case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
+        fbx64.efi) rm -f "$f"; mudou=1; log "fbx64.efi removido (o fallback do shim grava na NVRAM)" ;;
+    esac
+done
+copia "$U/shimx64.efi" "$B/BOOTX64.EFI"
+copia "$U/grubx64.efi" "$B/grubx64.efi"
+copia "$U/mmx64.efi"   "$B/mmx64.efi"
+copia "$U/grub.cfg"    "$B/grub.cfg"
+sync
+if [ "$mudou" = 1 ]; then log "EFI/BOOT atualizado: shim + GRUB normal (boota sem NVRAM)"; else log "EFI/BOOT já estava certo"; fi
+exit 0

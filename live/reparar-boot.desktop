@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Reparar boot (GRUB)
+Comment=Grava o GRUB no caminho de fallback da UEFI de um Inova Tech OS já instalado
+Exec=qterminal -e /usr/lib/inovatech/reparar-boot-terminal
+Icon=inovatech-reparar-boot
+Terminal=false
+Categories=System;
+NoDisplay=true

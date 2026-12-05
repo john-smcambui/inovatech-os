@@ -8,7 +8,7 @@
 #   sudo ./build-iso.sh         direto no host (Ubuntu/Debian com squashfs-tools e xorriso)
 #
 # Variáveis: BASE_ISO (padrão: a 1ª .iso de iso-base/), AGENT_DIR (padrão:
-# ../tvsweb/kiosk-agent), MOSAICO_DIR (padrão: ../tvsweb/kiosk-mosaic),
+# ../tvsweb-staging/kiosk-agent), MOSAICO_DIR (padrão: ../tvsweb-staging/kiosk-mosaic),
 # KEEP_WORK=1 (não apaga work/ no fim).
 #
 # Etapas: extrai o squashfs -> chroot: kiosk-agent/install.sh --pacotes (Openbox,
@@ -21,8 +21,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 VERSAO="$(cat "$HERE/VERSION")"
 BASE_ISO="${BASE_ISO:-$(ls "$HERE"/iso-base/*.iso 2>/dev/null | head -1)}"
-AGENT_DIR="${AGENT_DIR:-$HERE/../tvsweb/kiosk-agent}"
-MOSAICO_DIR="${MOSAICO_DIR:-$HERE/../tvsweb/kiosk-mosaic}"
+AGENT_DIR="${AGENT_DIR:-$HERE/../tvsweb-staging/kiosk-agent}"
+MOSAICO_DIR="${MOSAICO_DIR:-$HERE/../tvsweb-staging/kiosk-mosaic}"
 WORK="${WORK:-$HERE/work}"
 OUT="${OUT:-$HERE/out/inovatech-os.iso}"
 ROOTFS="$WORK/rootfs"

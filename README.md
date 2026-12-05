@@ -5,7 +5,7 @@ liga direto no usuário `quiosque` e abre o **agente do quiosque**, que se parei
 TV'sWEB (aba **Quiosques**) e mantém aberta a aplicação enviada pelo painel (site no Google
 Chrome em modo quiosque ou um programa, como o **mosaico de câmeras das telas de
 inibição**). O código do agente está em
-`kiosk-agent/` do repositório **tvsweb** (clone os dois lado a lado: `tvsweb/` e `inovatech-os/`).
+[`../tvsweb-staging/kiosk-agent/`](../tvsweb-staging/kiosk-agent/README.md).
 
 **ISO atual (2026-11-29):** agente **1.2.0** (endereço do servidor digitável na tela, F2) e
 mosaico **1.1.1** (aviso de queda de câmera). Servidor padrão: TV'sWEB de **teste**
@@ -50,7 +50,7 @@ inovatech-SO/
 - **Mosaico de câmeras ao vivo** (Aplicação nativa do TV'sWEB): `mpv` + drivers de vídeo por
   hardware (`intel-media-va-driver`, `i965-va-driver`, `mesa-va-drivers`, `vainfo`) e o
   visualizador em `/opt/inovatech/kiosk-mosaic` (`/usr/local/bin/inovatech-mosaico`). Ver
-  `kiosk-mosaic/` do repositório **tvsweb**.
+  [`../tvsweb-staging/kiosk-mosaic/`](../tvsweb-staging/kiosk-mosaic/README.md).
 - **Boot em UEFI teimosa** (mini PCs Elgin): ver a seção
   [Boot em mini PCs / UEFI teimosa](#boot-em-mini-pcs--uefi-teimosa).
 - Políticas do Chrome (`/etc/opt/chrome/policies/managed/inovatech.json`): sem login no
